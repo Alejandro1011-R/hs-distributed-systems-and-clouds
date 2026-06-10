@@ -1,0 +1,5 @@
+coffee_type,price,currency,loyalty_card_id
+LATTE,3.50,EUR,card-123
+ESPRESSO,2.20,EUR,card-456
+FLAT_WHITE,4.10,EUR,card-789
+
