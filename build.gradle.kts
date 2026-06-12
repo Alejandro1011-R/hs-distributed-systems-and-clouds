@@ -32,6 +32,13 @@ application {
     mainClass = "com.coffeeplace.importer.PaymentImporterApplication"
 }
 
+tasks.register<JavaExec>("runLoadBalancer") {
+    group = "application"
+    description = "Runs the HTTP 302 redirect load balancer."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "com.coffeeplace.loadbalancer.RedirectLoadBalancerApplication"
+}
+
 tasks.test {
     useJUnitPlatform()
 }
