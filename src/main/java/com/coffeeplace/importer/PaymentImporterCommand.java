@@ -2,20 +2,13 @@ package com.coffeeplace.importer;
 
 import com.coffeeplace.importer.csv.CsvPaymentReader;
 import com.coffeeplace.importer.csv.CsvValidationException;
-import com.coffeeplace.importer.delivery.HttpPaymentGateway;
-import com.coffeeplace.importer.delivery.PaymentDeliveryService;
-import com.coffeeplace.importer.delivery.RetryPolicy;
-import com.coffeeplace.importer.ledger.PaymentLedger;
 import com.coffeeplace.importer.model.DeliverySummary;
-import com.coffeeplace.importer.model.PaymentRow;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.concurrent.Callable;
 
 @Command(
@@ -67,33 +60,19 @@ public final class PaymentImporterCommand implements Callable<Integer> {
 
         try {
             CsvPaymentReader reader = new CsvPaymentReader();
-            List<PaymentRow> rows = reader.read(csvFile);
-            String importHash = reader.sha256(csvFile);
-
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(timeoutSeconds))
-                    .build();
-            HttpPaymentGateway gateway = new HttpPaymentGateway(
-                    client,
+            PaymentImportService service = new PaymentImportService(
                     baseUrl,
+                    database,
+                    maxAttempts,
                     Duration.ofSeconds(timeoutSeconds)
             );
-            RetryPolicy retryPolicy = new RetryPolicy(
-                    maxAttempts,
-                    Duration.ofSeconds(1),
-                    Duration.ofSeconds(8),
-                    Thread::sleep
+            PaymentImportResult result = service.importPayments(
+                    reader.readBytes(csvFile),
+                    csvFile.getFileName().toString(),
+                    storeId
             );
-
-            try (PaymentLedger ledger = new PaymentLedger(database)) {
-                ledger.initialize();
-                ledger.importRows(importHash, csvFile.getFileName().toString(), storeId, rows);
-
-                PaymentDeliveryService service = new PaymentDeliveryService(ledger, gateway, retryPolicy);
-                DeliverySummary summary = service.deliverPending(importHash, storeId);
-                printSummary(summary);
-                return summary.hasFailures() ? 1 : 0;
-            }
+            printSummary(result.summary());
+            return result.summary().hasFailures() ? 1 : 0;
         } catch (CsvValidationException e) {
             System.err.println("CSV validation failed:");
             e.errors().forEach(error -> System.err.println("  - " + error));
