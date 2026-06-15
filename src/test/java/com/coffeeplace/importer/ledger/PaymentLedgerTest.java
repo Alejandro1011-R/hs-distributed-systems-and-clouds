@@ -68,4 +68,25 @@ class PaymentLedgerTest {
             assertEquals(1, ledger.findPending("hash", "store-2").size());
         }
     }
+
+    @Test
+    void sameImportUsesTheSameIdempotencyKeyAcrossApplicationInstances() throws Exception {
+        PaymentRow row = new PaymentRow(2, "LATTE", new BigDecimal("3.50"), "EUR", "card-1");
+        String firstKey;
+        String secondKey;
+
+        try (PaymentLedger firstLedger = new PaymentLedger(tempDir.resolve("instance-1.db"))) {
+            firstLedger.initialize();
+            firstLedger.importRows("same-hash", "payments.csv", "store-1", List.of(row));
+            firstKey = firstLedger.findPending("same-hash", "store-1").getFirst().idempotencyKey();
+        }
+
+        try (PaymentLedger secondLedger = new PaymentLedger(tempDir.resolve("instance-2.db"))) {
+            secondLedger.initialize();
+            secondLedger.importRows("same-hash", "payments.csv", "store-1", List.of(row));
+            secondKey = secondLedger.findPending("same-hash", "store-1").getFirst().idempotencyKey();
+        }
+
+        assertEquals(firstKey, secondKey);
+    }
 }
