@@ -1,8 +1,9 @@
 package com.coffeeplace.loadbalancer;
 
-import com.coffeeplace.importer.PaymentImportResult;
-import com.coffeeplace.importer.PaymentImportUseCase;
-import com.coffeeplace.importer.model.DeliverySummary;
+import com.coffeeplace.importer.async.AsyncImportReceipt;
+import com.coffeeplace.importer.async.AsyncImportStatus;
+import com.coffeeplace.importer.async.AsyncPaymentImportUseCase;
+import com.coffeeplace.importer.async.ImportRequestStatus;
 import com.coffeeplace.importer.server.PaymentImporterHttpServer;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,12 +62,22 @@ class RedirectLoadBalancerIntegrationTest {
     }
 
     private PaymentImporterHttpServer importerServer(AtomicInteger imports) throws Exception {
-        PaymentImportUseCase importer = (csv, sourceName, storeId) -> {
-            imports.incrementAndGet();
-            return new PaymentImportResult(
-                    "integration-hash",
-                    new DeliverySummary(1, 0, 0, 0, 0)
-            );
+        AsyncPaymentImportUseCase importer = new AsyncPaymentImportUseCase() {
+            @Override
+            public AsyncImportReceipt submit(byte[] csv, String sourceName, String storeId) {
+                imports.incrementAndGet();
+                UUID requestId = UUID.randomUUID();
+                return new AsyncImportReceipt(
+                        requestId,
+                        ImportRequestStatus.PENDING,
+                        "/api/v1/imports/" + requestId
+                );
+            }
+
+            @Override
+            public Optional<AsyncImportStatus> status(UUID requestId) {
+                return Optional.empty();
+            }
         };
         return new PaymentImporterHttpServer(
                 new InetSocketAddress("localhost", 0),
@@ -94,7 +107,7 @@ class RedirectLoadBalancerIntegrationTest {
                 importRequest(backend, csv),
                 HttpResponse.BodyHandlers.ofString()
         );
-        assertEquals(200, imported.statusCode());
+        assertEquals(202, imported.statusCode());
     }
 
     private HttpRequest importRequest(URI uri, byte[] csv) {

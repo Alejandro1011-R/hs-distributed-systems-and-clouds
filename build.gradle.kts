@@ -18,8 +18,10 @@ repositories {
 
 dependencies {
     implementation("com.fasterxml.jackson.core:jackson-databind:2.19.0")
+    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.19.0")
     implementation("info.picocli:picocli:4.7.7")
     implementation("org.apache.commons:commons-csv:1.14.0")
+    implementation("org.postgresql:postgresql:42.7.7")
     implementation("org.xerial:sqlite-jdbc:3.49.1.0")
     runtimeOnly("org.slf4j:slf4j-nop:2.0.17")
 

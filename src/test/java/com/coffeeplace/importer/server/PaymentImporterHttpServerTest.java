@@ -1,9 +1,10 @@
 package com.coffeeplace.importer.server;
 
-import com.coffeeplace.importer.PaymentImportResult;
-import com.coffeeplace.importer.PaymentImportUseCase;
+import com.coffeeplace.importer.async.AsyncImportReceipt;
+import com.coffeeplace.importer.async.AsyncImportStatus;
+import com.coffeeplace.importer.async.AsyncPaymentImportUseCase;
+import com.coffeeplace.importer.async.ImportRequestStatus;
 import com.coffeeplace.importer.csv.CsvValidationException;
-import com.coffeeplace.importer.model.DeliverySummary;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -15,13 +16,18 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class PaymentImporterHttpServerTest {
+    private static final UUID REQUEST_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+
     private final HttpClient client = HttpClient.newHttpClient();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private PaymentImporterHttpServer server;
@@ -35,9 +41,9 @@ class PaymentImporterHttpServerTest {
 
     @Test
     void reportsHealthyWithoutCallingTheImporter() throws Exception {
-        start((csv, sourceName, storeId) -> {
+        start(importer((csv, sourceName, storeId) -> {
             throw new AssertionError("Health checks must not import payments");
-        }, 1024);
+        }), 1024);
 
         HttpResponse<String> response = send("GET", "/health", null, null);
 
@@ -50,15 +56,16 @@ class PaymentImporterHttpServerTest {
         AtomicReference<byte[]> receivedCsv = new AtomicReference<>();
         AtomicReference<String> receivedSource = new AtomicReference<>();
         AtomicReference<String> receivedStore = new AtomicReference<>();
-        PaymentImportUseCase importer = (csv, sourceName, storeId) -> {
+        AsyncPaymentImportUseCase importer = importer((csv, sourceName, storeId) -> {
             receivedCsv.set(csv);
             receivedSource.set(sourceName);
             receivedStore.set(storeId);
-            return new PaymentImportResult(
-                    "hash-1",
-                    new DeliverySummary(2, 0, 0, 0, 0)
+            return new AsyncImportReceipt(
+                    REQUEST_ID,
+                    ImportRequestStatus.PENDING,
+                    "/api/v1/imports/" + REQUEST_ID
             );
-        };
+        });
         start(importer, 1024);
         String csv = """
                 coffee_type,price,currency,loyalty_card_id
@@ -74,9 +81,13 @@ class PaymentImporterHttpServerTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body());
 
-        assertEquals(200, response.statusCode());
-        assertEquals("hash-1", json.get("importHash").asText());
-        assertEquals(2, json.get("summary").get("created").asInt());
+        assertEquals(202, response.statusCode());
+        assertEquals(REQUEST_ID.toString(), json.get("requestId").asText());
+        assertEquals("PENDING", json.get("status").asText());
+        assertEquals(
+                "/api/v1/imports/" + REQUEST_ID,
+                response.headers().firstValue("Location").orElseThrow()
+        );
         assertArrayEquals(csv.getBytes(StandardCharsets.UTF_8), receivedCsv.get());
         assertEquals("closing.csv", receivedSource.get());
         assertEquals("store-1", receivedStore.get());
@@ -84,9 +95,9 @@ class PaymentImporterHttpServerTest {
 
     @Test
     void rejectsMissingStoreId() throws Exception {
-        start((csv, sourceName, storeId) -> {
+        start(importer((csv, sourceName, storeId) -> {
             throw new AssertionError("Invalid requests must not reach the importer");
-        }, 1024);
+        }), 1024);
 
         HttpResponse<String> response = send("POST", "/api/v1/imports", "content", null);
 
@@ -95,9 +106,9 @@ class PaymentImporterHttpServerTest {
 
     @Test
     void returnsValidationErrorsFromTheExistingCsvValidator() throws Exception {
-        start((csv, sourceName, storeId) -> {
+        start(importer((csv, sourceName, storeId) -> {
             throw new CsvValidationException(List.of("Invalid CSV"));
-        }, 1024);
+        }), 1024);
 
         HttpResponse<String> response = send("POST", "/api/v1/imports", "invalid", "store-1");
         JsonNode json = objectMapper.readTree(response.body());
@@ -108,16 +119,55 @@ class PaymentImporterHttpServerTest {
 
     @Test
     void rejectsCsvBodiesOverTheConfiguredLimit() throws Exception {
-        start((csv, sourceName, storeId) -> {
+        start(importer((csv, sourceName, storeId) -> {
             throw new AssertionError("Oversized requests must not reach the importer");
-        }, 4);
+        }), 4);
 
         HttpResponse<String> response = send("POST", "/api/v1/imports", "12345", "store-1");
 
         assertEquals(413, response.statusCode());
     }
 
-    private void start(PaymentImportUseCase importer, int maxCsvBytes) throws Exception {
+    @Test
+    void returnsImportStatusByRequestId() throws Exception {
+        AsyncImportStatus status = new AsyncImportStatus(
+                REQUEST_ID,
+                ImportRequestStatus.DONE,
+                2,
+                2,
+                0,
+                Instant.parse("2026-06-12T10:00:00Z"),
+                Instant.parse("2026-06-12T10:01:00Z"),
+                null
+        );
+        AsyncPaymentImportUseCase importer = new AsyncPaymentImportUseCase() {
+            @Override
+            public AsyncImportReceipt submit(byte[] csv, String sourceName, String storeId) {
+                throw new AssertionError("Status requests must not submit imports");
+            }
+
+            @Override
+            public Optional<AsyncImportStatus> status(UUID requestId) {
+                return requestId.equals(REQUEST_ID) ? Optional.of(status) : Optional.empty();
+            }
+        };
+        start(importer, 1024);
+
+        HttpResponse<String> response = send(
+                "GET",
+                "/api/v1/imports/" + REQUEST_ID,
+                null,
+                null
+        );
+        JsonNode json = objectMapper.readTree(response.body());
+
+        assertEquals(200, response.statusCode());
+        assertEquals("DONE", json.get("status").asText());
+        assertEquals(2, json.get("processedPayments").asInt());
+        assertEquals("2026-06-12T10:00:00Z", json.get("createdAt").asText());
+    }
+
+    private void start(AsyncPaymentImportUseCase importer, int maxCsvBytes) throws Exception {
         server = new PaymentImporterHttpServer(
                 new InetSocketAddress("localhost", 0),
                 importer,
@@ -146,5 +196,26 @@ class PaymentImporterHttpServerTest {
 
     private URI endpoint(String path) {
         return URI.create("http://localhost:" + server.port() + path);
+    }
+
+    private AsyncPaymentImportUseCase importer(SubmitHandler submitHandler) {
+        return new AsyncPaymentImportUseCase() {
+            @Override
+            public AsyncImportReceipt submit(byte[] csv, String sourceName, String storeId)
+                    throws Exception, CsvValidationException {
+                return submitHandler.submit(csv, sourceName, storeId);
+            }
+
+            @Override
+            public Optional<AsyncImportStatus> status(UUID requestId) {
+                return Optional.empty();
+            }
+        };
+    }
+
+    @FunctionalInterface
+    private interface SubmitHandler {
+        AsyncImportReceipt submit(byte[] csv, String sourceName, String storeId)
+                throws Exception, CsvValidationException;
     }
 }

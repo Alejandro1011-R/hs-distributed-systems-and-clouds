@@ -57,13 +57,26 @@ idempotency keys to prevent duplicate payments.
 
 ## HTTP service mode
 
-The importer can also run as an HTTP service so multiple instances can receive
-import jobs:
+The importer can run as an asynchronous HTTP service. It stores the entire CSV
+in PostgreSQL before responding, then a background worker delivers each payment
+to the Central System.
+
+Start the two PostgreSQL shards:
+
+```bash
+docker compose up -d --wait
+```
+
+Start the importer:
 
 ```bash
 ./gradlew run --args="server \
   --port 8081 \
-  --url http://localhost:8080"
+  --url http://localhost:8080 \
+  --shard jdbc:postgresql://localhost:5433/coffee \
+  --shard jdbc:postgresql://localhost:5434/coffee \
+  --db-user coffee \
+  --db-password coffee"
 ```
 
 Submit a CSV file as the request body:
@@ -76,22 +89,58 @@ curl -i -X POST http://localhost:8081/api/v1/imports \
   --data-binary @examples/payments.csv
 ```
 
-The response contains the import hash and delivery summary. Invalid CSV files
-return `422 Unprocessable Entity`; temporary or permanent delivery failures
-return `502 Bad Gateway`.
+The service responds immediately with `202 Accepted`:
 
-The service exposes `GET /health` for load-balancer health checks. By default,
-each instance stores its ledger in `.payment-importer-<port>.db`. The
-idempotency key for every row is derived from the store, CSV hash, and row
-number, so retrying the same import through a different instance does not
-create duplicate payments in the Central System.
+```json
+{
+  "requestId": "acca6733-2744-423a-a719-8980af055b35",
+  "status": "PENDING",
+  "statusUrl": "/api/v1/imports/acca6733-2744-423a-a719-8980af055b35"
+}
+```
 
-Run another instance by selecting a different port:
+Query the request status:
 
 ```bash
-./gradlew run --args="server \
-  --port 8082 \
-  --url http://localhost:8080"
+curl http://localhost:8081/api/v1/imports/acca6733-2744-423a-a719-8980af055b35
+```
+
+Status progresses through `PENDING`, `PROCESSING`, and `DONE`. A permanent
+payment failure changes the request to `FAILED`.
+
+The service exposes `GET /health` for load-balancer health checks.
+
+### Database sharding
+
+`import_requests` and `payments` exist on every PostgreSQL shard. A request and
+all its payments are stored together on exactly one shard:
+
+```text
+shard = floorMod(requestId.hashCode(), configuredShardCount)
+```
+
+The `requestId` therefore routes both writes and status reads without querying
+every database. The number of shards is the number of configured `--shard`
+URLs, and at least two are required.
+
+The shard list is static. Changing its size remaps request IDs under hash-mod-N,
+so resharding is intentionally not supported by this homework. Every
+application instance must use the same shard URLs in the same order.
+
+Workers use PostgreSQL row locks with `FOR UPDATE SKIP LOCKED`. Multiple
+application instances can share the same shards without claiming the same
+request concurrently.
+
+Run PostgreSQL integration tests with:
+
+```bash
+RUN_POSTGRES_TESTS=true ./gradlew test
+```
+
+Stop the databases with:
+
+```bash
+docker compose down
 ```
 
 ## HTTP 302 redirect load balancer
@@ -104,11 +153,13 @@ Start two importer instances:
 ```bash
 ./gradlew run --args="server \
   --port 8081 \
-  --url http://localhost:9090"
+  --url http://localhost:9090 \
+  --shards jdbc:postgresql://localhost:5433/coffee,jdbc:postgresql://localhost:5434/coffee"
 
 ./gradlew run --args="server \
   --port 8082 \
-  --url http://localhost:9090"
+  --url http://localhost:9090 \
+  --shards jdbc:postgresql://localhost:5433/coffee,jdbc:postgresql://localhost:5434/coffee"
 ```
 
 Here `9090` is the Central System and `8081`/`8082` are two instances of this

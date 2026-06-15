@@ -1,0 +1,36 @@
+services:
+  postgres-shard-0:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: coffee
+      POSTGRES_USER: coffee
+      POSTGRES_PASSWORD: coffee
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coffee -d coffee"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    volumes:
+      - postgres-shard-0-data:/var/lib/postgresql/data
+
+  postgres-shard-1:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: coffee
+      POSTGRES_USER: coffee
+      POSTGRES_PASSWORD: coffee
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coffee -d coffee"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    volumes:
+      - postgres-shard-1-data:/var/lib/postgresql/data
+
+volumes:
+  postgres-shard-0-data:
+  postgres-shard-1-data:

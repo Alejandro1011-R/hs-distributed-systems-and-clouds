@@ -1,9 +1,11 @@
 package com.coffeeplace.importer.server;
 
-import com.coffeeplace.importer.PaymentImportResult;
-import com.coffeeplace.importer.PaymentImportUseCase;
+import com.coffeeplace.importer.async.AsyncImportReceipt;
+import com.coffeeplace.importer.async.AsyncImportStatus;
+import com.coffeeplace.importer.async.AsyncPaymentImportUseCase;
 import com.coffeeplace.importer.csv.CsvValidationException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -11,6 +13,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 
 public final class PaymentImporterHttpServer implements AutoCloseable {
@@ -18,13 +22,15 @@ public final class PaymentImporterHttpServer implements AutoCloseable {
     private static final String HEALTH_PATH = "/health";
 
     private final HttpServer server;
-    private final PaymentImportUseCase importer;
+    private final AsyncPaymentImportUseCase importer;
     private final int maxCsvBytes;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new ObjectMapper()
+            .findAndRegisterModules()
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     public PaymentImporterHttpServer(
             InetSocketAddress address,
-            PaymentImportUseCase importer,
+            AsyncPaymentImportUseCase importer,
             int maxCsvBytes
     ) throws IOException {
         this.server = HttpServer.create(address, 0);
@@ -53,12 +59,12 @@ public final class PaymentImporterHttpServer implements AutoCloseable {
                 sendJson(exchange, 200, Map.of("status", "UP"));
                 return;
             }
-            if (IMPORT_PATH.equals(path)) {
-                if (!exchange.getRequestMethod().equals("POST")) {
-                    methodNotAllowed(exchange, "POST");
-                    return;
-                }
-                importCsv(exchange);
+            if (path.equals(IMPORT_PATH)) {
+                handleImports(exchange);
+                return;
+            }
+            if (path.startsWith(IMPORT_PATH + "/")) {
+                handleImportStatus(exchange, path);
                 return;
             }
             sendJson(exchange, 404, Map.of("error", "Not found"));
@@ -87,9 +93,44 @@ public final class PaymentImporterHttpServer implements AutoCloseable {
         }
 
         byte[] csv = readBody(exchange);
-        PaymentImportResult result = importer.importPayments(csv, sourceName, storeId);
-        int status = result.summary().hasFailures() ? 502 : 200;
-        sendJson(exchange, status, result);
+        AsyncImportReceipt receipt = importer.submit(csv, sourceName, storeId);
+        exchange.getResponseHeaders().set("Location", receipt.statusUrl());
+        sendJson(exchange, 202, receipt);
+    }
+
+    private void handleImports(HttpExchange exchange) throws Exception {
+        if (!exchange.getRequestMethod().equals("POST")) {
+            methodNotAllowed(exchange, "POST");
+            return;
+        }
+        importCsv(exchange);
+    }
+
+    private void handleImportStatus(HttpExchange exchange, String path) throws Exception {
+        if (!exchange.getRequestMethod().equals("GET")) {
+            methodNotAllowed(exchange, "GET");
+            return;
+        }
+        String idText = path.substring((IMPORT_PATH + "/").length());
+        if (idText.isBlank() || idText.contains("/")) {
+            sendJson(exchange, 404, Map.of("error", "Not found"));
+            return;
+        }
+
+        UUID requestId;
+        try {
+            requestId = UUID.fromString(idText);
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, Map.of("error", "Invalid request id"));
+            return;
+        }
+
+        Optional<AsyncImportStatus> status = importer.status(requestId);
+        if (status.isEmpty()) {
+            sendJson(exchange, 404, Map.of("error", "Import request not found"));
+            return;
+        }
+        sendJson(exchange, 200, status.get());
     }
 
     private byte[] readBody(HttpExchange exchange) throws IOException, PayloadTooLargeException {
