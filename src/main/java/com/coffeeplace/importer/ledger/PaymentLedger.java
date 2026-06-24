@@ -4,6 +4,7 @@ import com.coffeeplace.importer.model.DeliveryStatus;
 import com.coffeeplace.importer.model.LedgerPayment;
 import com.coffeeplace.importer.model.PaymentRow;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -71,7 +72,7 @@ public final class PaymentLedger implements AutoCloseable {
                 statement.setString(2, sourceName);
                 statement.setInt(3, row.rowNumber());
                 statement.setString(4, storeId);
-                statement.setString(5, UUID.randomUUID().toString());
+                statement.setString(5, idempotencyKey(storeId, importHash, row.rowNumber()));
                 statement.setString(6, row.coffeeType());
                 statement.setString(7, row.price().toPlainString());
                 statement.setString(8, row.currency());
@@ -86,6 +87,11 @@ public final class PaymentLedger implements AutoCloseable {
         } finally {
             connection.setAutoCommit(originalAutoCommit);
         }
+    }
+
+    private static String idempotencyKey(String storeId, String importHash, int rowNumber) {
+        String source = storeId + "\0" + importHash + "\0" + rowNumber;
+        return UUID.nameUUIDFromBytes(source.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     public List<LedgerPayment> findPending(String importHash, String storeId) throws SQLException {
