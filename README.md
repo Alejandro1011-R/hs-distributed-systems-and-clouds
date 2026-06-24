@@ -205,3 +205,24 @@ Balancer status endpoints:
 
 The interval and timeout can be configured with
 `--health-interval-seconds` and `--health-timeout-seconds`.
+
+## Order-ahead workflow
+
+The project also contains a durable order-ahead fulfillment workflow. It
+orchestrates payment, inventory reservation, barista signals, pickup timers,
+cancellation, compensation, and loyalty accrual.
+
+Run it with:
+
+```bash
+docker compose up -d --wait
+
+./gradlew run --args="order-ahead \
+  --port 8090 \
+  --database-url jdbc:postgresql://localhost:5433/coffee \
+  --db-user coffee \
+  --db-password coffee"
+```
+
+The detailed workflow report, state diagram, and demo commands are in
+`ORDER_AHEAD_WORKFLOW.md`.

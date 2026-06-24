@@ -41,6 +41,14 @@ tasks.register<JavaExec>("runLoadBalancer") {
     mainClass = "com.coffeeplace.loadbalancer.RedirectLoadBalancerApplication"
 }
 
+tasks.register<JavaExec>("runOrderAhead") {
+    group = "application"
+    description = "Runs the durable order-ahead workflow server."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "com.coffeeplace.importer.PaymentImporterApplication"
+    args("order-ahead")
+}
+
 tasks.test {
     useJUnitPlatform()
 }
